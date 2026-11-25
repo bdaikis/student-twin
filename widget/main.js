@@ -62,6 +62,7 @@ let anchor = null; // { cx, top }: the middle of the visible shape's top edge wh
 let shape = { w: REST, h: REST }; // last size the renderer asked for
 let dwellStart = null;
 let fullscreenBusy = false; // reported by the voice helper (SHQueryUserNotificationState)
+let fullscreenExclusive = false; // exclusive full screen: drawn without the desktop, so nothing shows above it
 let hideTimer = null; // "Hide for 1 hour"
 
 function defaultAnchor() {
@@ -242,6 +243,17 @@ function showWidget() {
   updateTray();
 }
 
+// The widget shows above anything full screen (Bhanu, 13 Nov 2026). A full-screen app that is itself
+// always-on-top (a video player, a presentation) lands above the widget when it takes the
+// foreground, so while one is in front the widget, and the pointer ring above it, go back on top
+// once a second. Moving the window's z-order takes no focus. Exclusive full screen is left alone:
+// Windows draws it without the desktop, so no window can show above it.
+function keepOnTop() {
+  if (!win || hidden || !fullscreenBusy || fullscreenExclusive) return;
+  win.moveTop();
+  if (pointerShown) pointerWin.moveTop();
+}
+
 function hideForAnHour() {
   hideWidget();
   hideTimer = setTimeout(() => { hideTimer = null; showWidget(); }, 60 * 60 * 1000);
@@ -267,8 +279,8 @@ function pollReveal() {
   const zoneLeft = cx - REVEAL_ZONE_W / 2;
   const zoneRight = cx + REVEAL_ZONE_W / 2;
   const inZone = p.y <= display.bounds.y + 1 && p.x >= zoneLeft && p.x < zoneRight && isTopEdgeOfDesktop(display);
-  // While a game, a full-screen video or a presentation is in front, the edge belongs to it.
-  if (!inZone || fullscreenBusy) { dwellStart = null; return; }
+  // Over exclusive full screen the widget couldn't show anyway, so the edge belongs to that app.
+  if (!inZone || fullscreenExclusive) { dwellStart = null; return; }
   if (dwellStart === null) dwellStart = Date.now();
   if (Date.now() - dwellStart >= REVEAL_DWELL_MS) { dwellStart = null; showWidget(); }
 }
@@ -608,7 +620,7 @@ function startHelper() {
       case 'hold': showWidget(); toRenderer('mic', 'start'); break;
       case 'release': toRenderer('mic', 'stop'); break;
       case 'tap': toRenderer('mic', 'discard'); break;
-      case 'fullscreen': fullscreenBusy = Boolean(ev.busy); break;
+      case 'fullscreen': fullscreenBusy = Boolean(ev.busy); fullscreenExclusive = Boolean(ev.exclusive); keepOnTop(); break;
       case 'snip':
         if (ev.phase === 'arm') snipArm();
         else snipEnd(ev.phase === 'release');
@@ -970,6 +982,7 @@ app.whenReady().then(() => {
   });
   createTray();
   setInterval(pollReveal, REVEAL_POLL_MS);
+  setInterval(keepOnTop, 1000);
   pollOnline();
   setInterval(pollOnline, 10000);
   ipcMain.on('widget:hide', hideWidget);

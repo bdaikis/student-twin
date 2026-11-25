@@ -4,7 +4,8 @@ Run by the widget with Hermes's Python (so faster-whisper comes from Hermes's ow
 Protocol: JSON lines. Commands on stdin, events on stdout.
 
   events:   {"event": "ready"} | {"event": "press"} | {"event": "hold"} | {"event": "release"}
-            {"event": "fullscreen", "busy": true|false} (a full-screen app is in front, or not)
+            {"event": "fullscreen", "busy": true|false, "exclusive": true|false} (a full-screen app is in
+            front, or not; exclusive: one Windows draws without the desktop, which no window can cover)
             {"event": "tap"} | {"event": "transcript", "id", "ok", "text", "error", "ms"}
             {"event": "captured", "talk": {...}} | {"event": "captured", "cancelled": true}
             {"event": "snip", "phase": "arm"|"cancel"|"release"}   (the Ctrl gesture, below)
@@ -1236,11 +1237,13 @@ class Pointer:
 pointer = Pointer()
 
 
-# --- Full-screen detection, so the widget's top-edge reveal stays out of games and videos --------
+# --- Full-screen detection, for the widget (main.js keepOnTop) and the Ctrl snip --------------
 # Windows sends no event when a full-screen app starts, so ask once a second and report changes.
 # QUNS_BUSY (2), QUNS_RUNNING_D3D_FULL_SCREEN (3), QUNS_PRESENTATION_MODE (4), QUNS_APP (7: a Store
-# app full screen) mean something full screen is in front.
+# app full screen) mean something full screen is in front. 3 is exclusive full screen: Windows
+# draws it without the desktop, so the widget can't show above it and stays out of its way.
 FULLSCREEN_STATES = {2, 3, 4, 7}
+EXCLUSIVE_STATE = 3
 
 
 def run_fullscreen_watch():
@@ -1249,11 +1252,13 @@ def run_fullscreen_watch():
     state = ctypes.c_int()
     last = None
     while True:
-        busy = shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0 and state.value in FULLSCREEN_STATES
+        ok = shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0
+        busy = ok and state.value in FULLSCREEN_STATES
+        exclusive = ok and state.value == EXCLUSIVE_STATE
         _fullscreen = busy
-        if busy != last:
-            emit(event="fullscreen", busy=busy)
-            last = busy
+        if (busy, exclusive) != last:
+            emit(event="fullscreen", busy=busy, exclusive=exclusive)
+            last = (busy, exclusive)
         time.sleep(1)
 
 

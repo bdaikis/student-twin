@@ -17,7 +17,7 @@ What it writes, each only when different from what is there:
   with Hermes's own ruamel.yaml, so the file's comments survive.
 - Launchers in Hermes's scripts folder for the three scheduled jobs (Hermes runs only scripts from
   there), pointing at this repo.
-- The scheduled jobs themselves (class-reminders, digest, deadline-watch) with this Python as their
+- The scheduled jobs themselves (class-reminders, digest, deadline-watch, course-files) with this Python as their
   interpreter, created through `hermes cron create` when missing.
 - With --widget-autostart, a Startup-folder entry that starts the widget at sign-in.
 Secrets are not touched: setup_secrets.py, save_calendar_link.py and save_portal_token.py do those.
@@ -41,13 +41,9 @@ SERVERS = ("desktop", "portal")
 TOOLSETS = {"api_server": ["web", "memory", "skills", "todo", "desktop", "portal"],
             "cli": ["web", "memory", "skills", "todo", "desktop", "portal"],
             "telegram": ["web", "memory", "skills", "todo", "desktop", "portal"]}
-# Hermes defaults the twin changes (slice 1, 2026-10-13): Haiku 5.5 with its real context window; never
-# borrow Claude Code's or Codex's logins (single-use refresh tokens, and usage would bill the
-# subscription); never speak replies.
+
 SETTINGS = {"model.default": "anthropic/claude-haiku-5.5", "model.provider": "anthropic",
             "model.context_length": 1000000, "auth.adopt_external_logins": False, "voice.auto_tts": False,
-            # Speech on the CPU: the GPU path needs NVIDIA's cublas64_12.dll, and without it a first
-            # transcription on the desktop's GTX 1080 Ti hung rather than failing (2026-10-27).
             "stt.local.device": "cpu", "stt.local.compute_type": "int8"}
 # A fresh Hermes config points model.base_url at OpenRouter. With the anthropic provider the calls
 # still go to api.anthropic.com, but the leftover address makes Hermes drop the context_length pin.
@@ -56,6 +52,7 @@ JOBS = [  # name, schedule, script, what it is
     ("class-reminders", "every 5m", "class_reminders.py", "class start reminders and attendance follow-ups"),
     ("digest", "0 7,21 * * *", "digest.py", "the twice-daily digest"),
     ("deadline-watch", "every 30m", "deadline_watch.py", "deadline changes and 48/24/3 h reminders"),
+    ("course-files", "0 7-22/3 * * *", "course_files_watch.py", "new course files saved from SPeCTRUM"),
 ]
 
 # Runs inside Hermes's Python (it has ruamel.yaml): reads {"servers", "toolsets", "apply"} on stdin,

@@ -163,3 +163,35 @@ def download(course: str = "", what: str = "notes", match: str = "", allow_large
     if failed:
         lines.append("Couldn't download: " + "; ".join(failed[:5]))
     return "\n".join(lines) or "No course has files that match."
+
+
+def fetch_new(max_bytes: int = ASK_ABOVE_MB * 1_000_000) -> dict:
+    """Notes posted since the last run, saved without asking (Bhanu, 2026-11-21: "I don't want to
+    download the files myself"). The same rules as download(): notes and slides only, no videos,
+    skipped courses left out, nothing fetched twice. Up to `max_bytes` a run; the rest waits for the
+    next one. Returns {"saved": [(code, dest, new_folder)], "waiting": n, "failed": [...]}."""
+    skip = set(config().get("files", {}).get("skip_courses", []))
+    saved, failed, waiting, budget = [], [], 0, max_bytes
+    m = moodle()
+    for code, info in config().get("courses", {}).items():
+        if code in skip:
+            continue
+        try:
+            p = plan(code, info)
+        except Exception as exc:  # one course's portal page failing shouldn't stop the rest
+            failed.append(f"{code} ({exc})")
+            continue
+        for f, dest in p["get"]:
+            size = f.get("filesize", 0)
+            if size > budget:
+                waiting += 1
+                continue
+            new_folder = not dest.parent.exists()
+            try:
+                m.download(f["fileurl"], dest, f.get("timemodified"), f.get("filesize"))
+            except Exception as exc:
+                failed.append(f"{code} {f['filename']} ({exc})")
+                continue
+            budget -= size
+            saved.append((code, dest, new_folder))
+    return {"saved": saved, "waiting": waiting, "failed": failed}

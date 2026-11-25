@@ -1,27 +1,6 @@
 """Class reminders, run every 5 minutes by Hermes's scheduler with no model call:
 
     hermes cron create "every 5m" --no-agent --script class_reminders.py --deliver telegram ...
-
-Whatever this prints is sent to Bhanu on Telegram; printing nothing sends nothing.
-
-- When a class starts: a reminder. For a lecture with SPeCTRUM attendance, SPeCTRUM is read first:
-  if it already shows him marked, the reminder says so; otherwise "reply 'here' and I'll check you
-  in". For a lab, "taken in person". A course with no SPeCTRUM attendance gets no reminder unless
-  it has an announcement about that day. Bhanu's rules (2026-10-19): always check SPeCTRUM before
-  telling him he hasn't marked his attendance, and no reminders to sign the paper sheet.
-- Every start reminder reads the course's announcements first (Bhanu, 2026-11-10: SIF1017 was
-  moved online by announcement and the reminder still said DKFIZIK). Posts about that day are
-  quoted under it, and if the newest says the class is online, the reminder says online. Hermes
-  records these messages in the Telegram conversation (the job's attach_to_session), so a "here"
-  in reply reaches a twin that knows which class it was.
-- 15 minutes in: unless SPeCTRUM already shows him present for that session, a second message
-  while there is still time to check in (or saying what SPeCTRUM recorded instead, such as Absent).
-  Decided by the session's status, not the totals: a lecturer taking the register with him absent
-  also changes the totals.
-
-The twin never checks in from here; mark_attendance does, only when Bhanu replies. While a class
-runs, the attendance page is also saved (read-only) to the data folder, so the check-in step can be
-fitted to how SPeCTRUM shows an open session. State lives in <data>/reminders_state.json.
 """
 import json
 import sys

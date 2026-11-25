@@ -13,7 +13,7 @@ It is meant to:
 - take commands by push-to-talk voice on your computer, or by chat through a Telegram bot.
 
 It reads what you give it access to and **never sends messages or emails on your behalf**.
-Irreversible actions (deleting, uninstalling, paying, submitting) need an on-screen confirmation.
+
 
 ## Status
 

@@ -5,10 +5,8 @@ is enabled for Telegram as well as the widget and CLI: Bhanu can ask for his tim
 to a class from his phone.
 
 Reads go through moodle.py's read-only allowlist. The one write is mark_attendance: Bhanu's own
-SPeCTRUM check-in for the class he is in, made only when he asks and only while that class runs.
-UM counts a student present only with both the SPeCTRUM check-in and a signature on the paper
-sheet; a check-in without the signature is recorded absent and flagged for proxy review. So the
-twin never checks in on its own initiative, on a schedule, or for a class that isn't running.
+SPeCTRUM check-in for the class he is in, made to automatically mark his attendance when class starts.
+
 """
 import json
 import re
@@ -27,9 +25,8 @@ server = MCPServer(
     "portal",
     instructions=(
         "Bhanu's university timetable, course material and attendance on SPeCTRUM (UM's Moodle). "
-        "When he says he is in class (\"here\", \"I'm here\", \"check me in\", \"mark me\"), usually in "
-        "reply to a class reminder, call mark_attendance. For whether he has been marked today, call "
-        "attendance_today. For announcements or what a lecturer posted, call announcements."
+        "reply to a class reminder. "
+        "For announcements or what a lecturer posted, call announcements."
     ),
 )
 
@@ -377,14 +374,9 @@ def _log(entry: dict) -> None:
 
 @server.tool()
 def mark_attendance(course: str = "") -> str:
-    """Check Bhanu in on SPeCTRUM for the class he is in right now. Call it only when he says he is
-    in class ("here", "I'm here", "check me in"), usually in reply to a class reminder; never on your
-    own initiative. Pass the course of the reminder he is replying to: it appears in the conversation
-    as "[Cron delivery: class-reminders]" and starts with the course code. Not a course from earlier
-    talk: on 10 Nov a "here" for SIF1014 was sent as SIF1017, the course discussed the night before.
+    """Check Bhanu in on SPeCTRUM for the class he is in right now. Call it automatically when his class starts, if it fails inform him and try again. 
     Empty uses the class running now in his timetable, preferring one with SPeCTRUM attendance.
-    Works only while that class runs (from 10 minutes before the start until the end). Labs are
-    marked in person. Don't remind him to sign the paper sheet: he asked not to be."""
+   """
     from moodle import MoodleError
     try:
         running = timetable.in_progress()

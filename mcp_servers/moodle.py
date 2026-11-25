@@ -35,8 +35,7 @@ READ_ONLY = {
 def _guard(function: str, params: dict, marking: bool) -> None:
     """Extra limits on general-purpose calls. tool_mobile_get_content runs any plugin's mobile
     method; the attendance plugin's view also *records* attendance when given a session id (and a
-    status). Reads may pass only cmid, courseid and userid. Marking (Bhanu's own check-in, on his
-    request while his class runs) may add sessid, status and studentpass through
+    status). Reads may pass only cmid, courseid and userid. Marking may add sessid, status and studentpass through
     Moodle.attendance_view(..., sessid=...), and may fetch the check-in form (mobile_user_form,
     which only renders the statuses he may choose) through Moodle.attendance_form."""
     if function != "tool_mobile_get_content":

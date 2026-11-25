@@ -5,11 +5,12 @@
 import json
 import sys
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp_servers"))
 
+from portal import mark_attendance
 import timetable  # noqa: E402
 from common import (DATA, PRESENT, announcement_posts, class_announcements, course_id,  # noqa: E402
                     match_course, moodle, remember_sessions, remembered_session, session_for, totals_verdict)
@@ -67,7 +68,7 @@ def main() -> None:
     state = load_state()
     messages = []
     for b in timetable.classes():
-        if not (b.start - timedelta(minutes=5) <= now < b.end) or now - b.start > CATCH_UP + FOLLOW_UP:
+        if not (b.start - timedelta(minutes=5) <= now < b.end):
             continue
         key = f"{b.code}-{b.start.isoformat()}"
         entry = state.setdefault(key, {"start": b.start.isoformat()})
@@ -79,62 +80,58 @@ def main() -> None:
                 messages.append(message(f"{heading(b, where)} Lab attendance is taken in person.", notes))
                 entry["reminded"] = True
             continue
-        if not entry.get("reminded"):
+        if now < b.start or entry.get("followed_up"):
+            continue
+        retry = entry.get("reminded", False)
+        if retry:
+            if now < datetime.fromisoformat(entry.get("retry_at", (b.start + FOLLOW_UP).isoformat())):
+                continue
+            entry["followed_up"] = True
+            notes = []
+        else:
             if now - b.start > CATCH_UP:
-                entry["reminded"] = entry["followed_up"] = True  # started too long ago to be useful
                 continue
             where, notes = announced(b, cid)
-            try:
-                acts = [a for a in moodle().attendance(cid, fresh=True)
-                        if dict(a["rows"]).get("Total number of sessions") != "0"] if cid else []
-                remember_sessions(b.code, acts)
-            except Exception as exc:
-                messages.append(message(f"{heading(b, where)} I couldn't reach SPeCTRUM ({exc}); check in yourself.",
-                                        notes))
-                entry["reminded"] = entry["followed_up"] = True
-                continue
-            entry["before"] = {str(a["cmid"]): dict(a["rows"]) for a in acts}
             entry["reminded"] = True
-            # SPeCTRUM first: never ask him to check in for a session it already shows him marked for.
-            session = session_for(b, acts)
-            status = session["status"] if session else ""
-            if not acts:
-                entry["followed_up"] = True  # no SPeCTRUM attendance, nothing to check in for
-                if notes and notes[0].startswith("Announcement"):
-                    messages.append(message(heading(b, where), notes))
-            elif PRESENT.search(status):
-                messages.append(message(f"{heading(b, where)} SPeCTRUM already shows you {status}.", notes))
-                entry["followed_up"] = True
-            elif status:
-                messages.append(message(f"{heading(b, where)} SPeCTRUM shows you {status} for this class. If you're "
-                                        f"there, tell the lecturer.", notes))
-                entry["followed_up"] = True
-            else:
-                messages.append(message(f"{heading(b, where)} Reply \"here\" and I'll check you in on SPeCTRUM.",
-                                        notes))
-            continue
-        if entry.get("followed_up") or now < b.start + FOLLOW_UP:
-            continue
-        entry["followed_up"] = True
+            entry["retry_at"] = (now + FOLLOW_UP).isoformat()
+        save_state(state)
         try:
             acts = [a for a in moodle().attendance(cid, fresh=True)
-                    if dict(a["rows"]).get("Total number of sessions") != "0"]
-            snapshot(b.code, cid, [a["cmid"] for a in acts])
+                    if dict(a["rows"]).get("Total number of sessions") != "0"] if cid else []
+            if not retry:
+                entry["before"] = {str(a["cmid"]): dict(a["rows"]) for a in acts}
             remember_sessions(b.code, acts)
-        except Exception:
-            continue
-        session = session_for(b, acts) or remembered_session(b.code, b)
-        status = session["status"] if session else ""
-        if PRESENT.search(status):
-            continue  # already marked present
-        if not session and totals_verdict(b, acts)[0]:
-            continue  # SPeCTRUM no longer lists the session, but its totals show him present
-        if status:
-            messages.append(f"{b.code}: SPeCTRUM shows you {status} for {b.start:%H:%M}–{b.end:%H:%M}. "
-                            f"If you're there, tell the lecturer.")
+            session = session_for(b, acts)
+            if retry:
+                snapshot(b.code, cid, [a["cmid"] for a in acts])
+                session = session or remembered_session(b.code, b)
+            status = session["status"] if session else ""
+            if status:
+                entry["followed_up"] = True
+                if not retry or not PRESENT.search(status):
+                    advice = "" if PRESENT.search(status) else " If you're there, tell the lecturer."
+                    messages.append(message(f"{b.code}: SPeCTRUM shows you {status}.{advice}", notes))
+                continue
+            if retry and not session and totals_verdict(b, acts)[0]:
+                continue
+            if not acts and not retry:
+                entry["followed_up"] = True
+                if notes and notes[0].startswith("Announcement"):
+                    messages.append(message(heading(b, where), notes))
+                continue
+            if session and session["open"]:
+                result = mark_attendance(b.code)
+                if result.startswith("Checked in on SPeCTRUM"):
+                    entry["followed_up"] = True
+                    messages.append(message(result, notes))
+                    continue
+        except Exception as exc:
+            notes = [*notes, f"SPeCTRUM check-in error: {exc}"]
+        if retry:
+            messages.append(message(f"{b.code}: Automatic check-in is still unconfirmed. "
+                                    f"Please check your attendance and mark it manually if needed before {b.end:%H:%M}.", notes))
         else:
-            messages.append(f"{b.code}: SPeCTRUM shows no check-in yet, 15 minutes in. "
-                            f"Reply \"here\" and I'll check you in, or do it yourself before {b.end:%H:%M}.")
+            messages.append(message(f"{b.code}: Check-in is unconfirmed. I'll try again in 15 minutes.", notes))
     save_state(state)
     if messages:
         print("\n\n".join(messages))

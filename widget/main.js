@@ -2,7 +2,7 @@
 // Behaviour follows wiki/projects/student-twin/voice-widget-spec.md; the window and its look follow
 // the Ghost Overlay UI Redesign (2026-10-18): one window that fits its content, anchored at the
 // middle of the visible shape's top edge (top centre of the screen by default, since 2026-10-19).
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, session } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, session, powerMonitor } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -610,9 +610,17 @@ function startHelper() {
       STUDENT_TWIN_WIDGET_PID: String(process.pid),
       STUDENT_TWIN_VOICE: JSON.stringify({ talk: settings.talk, hold_ms: settings.hold_ms, snip: settings.snip, selection: settings.selection }) },
     windowsHide: true,
-    stdio: ['pipe', 'pipe', 'ignore'],
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
-  readline.createInterface({ input: helper.stdout }).on('line', (line) => {
+  const child = helper;
+  const lastErrors = []; // the helper's last stderr lines, logged if it exits
+  readline.createInterface({ input: child.stderr }).on('line', (line) => {
+    lastErrors.push(line);
+    if (lastErrors.length > 15) lastErrors.shift();
+  });
+  widgetLog(`voice helper started (pid ${child.pid})`);
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    if (helper !== child) return; // a replaced helper's last words
     let ev;
     try { ev = JSON.parse(line); } catch { return; }
     switch (ev.event) {
@@ -666,10 +674,56 @@ function startHelper() {
       default: break;
     }
   });
-  helper.on('exit', () => {
+  child.on('exit', (code, signal) => {
+    widgetLog(`voice helper exited (code ${code}, signal ${signal})${lastErrors.length ? `:\n  ${lastErrors.join('\n  ')}` : ''}`);
+    if (helper !== child) return; // replaced on purpose by restartHelper
     helper = null;
-    toRenderer('voice:status', { ok: false, message: 'Voice stopped. Restart the widget to turn it back on.' });
+    // A helper that last reported exclusive full screen would otherwise keep the top-edge reveal
+    // off for good.
+    fullscreenBusy = false;
+    fullscreenExclusive = false;
+    if (quitting) return;
+    // Started again on its own (Bhanu, 3 Dec 2026: on the laptop the widget was running but neither
+    // showed nor answered push-to-talk until he restarted it). Five tries in ten minutes, then a message.
+    const now = Date.now();
+    helperRestarts = helperRestarts.filter((t) => now - t < 10 * 60 * 1000);
+    if (helperRestarts.length >= 5) {
+      toRenderer('voice:status', { ok: false, message: 'Voice stopped. Restart the widget to turn it back on.' });
+      return;
+    }
+    helperRestarts.push(now);
+    toRenderer('voice:status', { ok: false, message: 'Voice is restarting…' });
+    setTimeout(() => { if (!helper && !quitting) startHelper(); }, 3000);
   });
+}
+
+let quitting = false;
+let helperRestarts = [];
+
+// After sleep or unlock: Windows can drop a low-level keyboard or mouse hook without telling the
+// process that set it, so push-to-talk goes deaf while the helper still runs. A fresh helper hooks again.
+let lastRestart = 0;
+function restartHelper(why) {
+  // Waking to the lock screen fires both resume and unlock-screen: one restart is enough.
+  if (quitting || Date.now() - lastRestart < 10000) return;
+  lastRestart = Date.now();
+  widgetLog(`restarting the voice helper: ${why}`);
+  const old = helper;
+  helper = null;
+  fullscreenBusy = false;
+  fullscreenExclusive = false;
+  if (old) { try { old.stdin.write('{"cmd":"quit"}\n'); } catch {} old.kill(); }
+  startHelper();
+}
+
+// A small log of the widget's own trouble, in the twin's data folder: until 3 Dec 2026 a stopped
+// helper or a crashed page left no trace.
+function widgetLog(message) {
+  const file = path.join(TWIN_DATA, 'widget.log');
+  try {
+    if (fs.existsSync(file) && fs.statSync(file).size > 512 * 1024) fs.renameSync(file, `${file}.1`);
+    fs.appendFileSync(file, `${new Date().toISOString()} ${message}\n`);
+  } catch {}
 }
 
 // Opt-in, for comparing speech models on Bhanu's own voice (scripts/compare_whisper.py): with
@@ -974,7 +1028,27 @@ app.whenReady().then(() => {
   createWindow();
   createSnipWindow();
   createPointerWindow();
+  widgetLog(`widget started (pid ${process.pid})`);
   win.webContents.once('did-finish-load', startHelper);
+  // A crashed page or GPU process leaves the transparent window drawing nothing while the app runs.
+  win.webContents.on('render-process-gone', (_e, d) => {
+    widgetLog(`widget page gone: ${d.reason}`);
+    if (!quitting) setTimeout(() => { if (win && !win.isDestroyed()) win.reload(); }, 1000);
+  });
+  app.on('child-process-gone', (_e, d) => {
+    if (d.type !== 'GPU' || quitting) return;
+    widgetLog(`GPU process gone: ${d.reason}; reloading the windows`);
+    setTimeout(() => BrowserWindow.getAllWindows().forEach((w) => { if (!w.isDestroyed()) w.reload(); }), 1500);
+  });
+  powerMonitor.on('suspend', () => widgetLog('sleep'));
+  const afterWake = (what) => () => {
+    widgetLog(what);
+    reanchor();
+    if (win && !win.isDestroyed()) win.setAlwaysOnTop(true, 'screen-saver');
+    restartHelper(what);
+  };
+  powerMonitor.on('resume', afterWake('woke from sleep'));
+  powerMonitor.on('unlock-screen', afterWake('unlocked'));
   // On every load (including a reload) tell the page what it may have missed.
   win.webContents.on('did-finish-load', () => {
     if (lastVoiceStatus) toRenderer('voice:status', lastVoiceStatus);
@@ -1010,6 +1084,7 @@ app.whenReady().then(() => {
 app.on('window-all-closed', (e) => e.preventDefault());
 // Unhook the keyboard on exit, whatever the reason.
 app.on('will-quit', () => {
+  quitting = true;
   try { fs.rmSync(ALIVE_FILE, { force: true }); } catch {} // no widget left to answer a confirm card
   if (helper) { try { helper.stdin.write('{"cmd":"quit"}\n'); } catch {} helper.kill(); }
 });

@@ -49,7 +49,7 @@ SETTINGS = {"model.default": "anthropic/claude-haiku-5.5", "model.provider": "an
 # still go to api.anthropic.com, but the leftover address makes Hermes drop the context_length pin.
 REMOVE = ["model.base_url"]
 JOBS = [  # name, schedule, script, what it is
-    ("class-reminders", "every 5m", "class_reminders.py", "class start reminders and attendance follow-ups"),
+    ("class-reminders", "* * * * *", "class_reminders.py", "class start reminders and attendance follow-ups"),
     ("digest", "0 7,21 * * *", "digest.py", "the twice-daily digest"),
     ("deadline-watch", "every 30m", "deadline_watch.py", "deadline changes and 48/24/3 h reminders"),
     ("course-files", "0 7-22/3 * * *", "course_files_watch.py", "new course files saved from SPeCTRUM"),
@@ -171,9 +171,14 @@ def jobs(apply: bool, paused: bool) -> list[str]:
                 out = subprocess.run(cmd + (["--paused"] if paused else []), capture_output=True, text=True)
                 if out.returncode:
                     sys.exit(f"hermes cron create {name} failed:\n{(out.stderr or out.stdout).strip()[-600:]}")
-        elif job.get("interpreter") != interpreter:
-            changed.append(f"job {name}: interpreter")
-            fix[name] = interpreter
+        else:
+            if name == "class-reminders" and (job.get("schedule") or {}).get("expr") != schedule:
+                changed.append(f"job {name}: schedule")
+                if apply:
+                    subprocess.run(["hermes", "cron", "edit", job["id"], "--schedule", schedule], check=True)
+            if job.get("interpreter") != interpreter:
+                changed.append(f"job {name}: interpreter")
+                fix[name] = interpreter
     if apply and fix:
         data = json.loads(jobs_file.read_text(encoding="utf-8"))
         for job in data["jobs"]:

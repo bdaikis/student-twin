@@ -1,24 +1,23 @@
-"""Class reminders, run every 5 minutes by Hermes's scheduler with no model call:
+"""Class reminders, run every minute by Hermes's scheduler with no model call:
 
-    hermes cron create "every 5m" --no-agent --script class_reminders.py --deliver telegram ...
+    hermes cron create "* * * * *" --no-agent --script class_reminders.py --deliver telegram ...
 """
 import json
+import random
 import sys
-import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp_servers"))
 
-from portal import mark_attendance
+from portal import check_in, checked_in
 import timetable  # noqa: E402
 from common import (DATA, PRESENT, announcement_posts, class_announcements, course_id,  # noqa: E402
                     match_course, moodle, remember_sessions, remembered_session, session_for, totals_verdict)
 
 STATE = DATA / "reminders_state.json"
-SNAPSHOTS = DATA / "attendance_snapshots"
-CATCH_UP = timedelta(minutes=30)  # after downtime, don't remind about classes that started long ago
-FOLLOW_UP = timedelta(minutes=15)
+CHECK_IN_WINDOW = timedelta(minutes=15)
+ONE_MINUTE = timedelta(minutes=1)
 
 
 def load_state() -> dict:
@@ -35,14 +34,6 @@ def save_state(state: dict) -> None:
     tmp = STATE.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
     tmp.replace(STATE)
-
-
-def snapshot(code: str, cid: int, cmids) -> None:
-    SNAPSHOTS.mkdir(parents=True, exist_ok=True)
-    for cmid in cmids:
-        page = moodle().attendance_view(cid, int(cmid), fresh=True)
-        path = SNAPSHOTS / f"{time.strftime('%Y%m%d-%H%M%S')}-{code}-reminder-view.json"
-        path.write_text(json.dumps(page, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def heading(b, where: str | None = None) -> str:
@@ -80,22 +71,31 @@ def main() -> None:
                 messages.append(message(f"{heading(b, where)} Lab attendance is taken in person.", notes))
                 entry["reminded"] = True
             continue
-        if now < b.start or entry.get("followed_up"):
+        deadline = min(b.start + CHECK_IN_WINDOW, b.end)
+        if now < b.start or now >= deadline or entry.get("followed_up"):
             continue
+        fallback_at = max(b.start, deadline - ONE_MINUTE)
         retry = entry.get("reminded", False)
         if retry:
-            if now < datetime.fromisoformat(entry.get("retry_at", (b.start + FOLLOW_UP).isoformat())):
+            if now < fallback_at:
                 continue
-            entry["followed_up"] = True
             notes = []
         else:
-            if now - b.start > CATCH_UP:
+            if "check_in_at" not in entry:
+                last_slot = max(0, (fallback_at - b.start) // ONE_MINUTE - 1)
+                minute = random.randint(1, last_slot) if last_slot else 0
+                entry["check_in_at"] = (b.start + minute * ONE_MINUTE).isoformat()
+            if now < datetime.fromisoformat(entry["check_in_at"]):
                 continue
-            where, notes = announced(b, cid)
+            notes = []
             entry["reminded"] = True
-            entry["retry_at"] = (now + FOLLOW_UP).isoformat()
+        final_attempt = now >= fallback_at
+        entry["followed_up"] = final_attempt
         save_state(state)
         try:
+            if checked_in(b):
+                entry["followed_up"] = True
+                continue
             acts = [a for a in moodle().attendance(cid, fresh=True)
                     if dict(a["rows"]).get("Total number of sessions") != "0"] if cid else []
             if not retry:
@@ -103,12 +103,13 @@ def main() -> None:
             remember_sessions(b.code, acts)
             session = session_for(b, acts)
             if retry:
-                snapshot(b.code, cid, [a["cmid"] for a in acts])
                 session = session or remembered_session(b.code, b)
             status = session["status"] if session else ""
             if status:
                 entry["followed_up"] = True
                 if not retry or not PRESENT.search(status):
+                    if not retry:
+                        _, notes = announced(b, cid)
                     advice = "" if PRESENT.search(status) else " If you're there, tell the lecturer."
                     messages.append(message(f"{b.code}: SPeCTRUM shows you {status}.{advice}", notes))
                 continue
@@ -116,22 +117,30 @@ def main() -> None:
                 continue
             if not acts and not retry:
                 entry["followed_up"] = True
+                where, notes = announced(b, cid)
                 if notes and notes[0].startswith("Announcement"):
                     messages.append(message(heading(b, where), notes))
                 continue
             if session and session["open"]:
-                result = mark_attendance(b.code)
-                if result.startswith("Checked in on SPeCTRUM"):
+                result = check_in(b, deadline)
+                if result.startswith(("Checked in on SPeCTRUM", "SPeCTRUM already shows",
+                                      "Already checked in on SPeCTRUM")):
                     entry["followed_up"] = True
+                    if not retry:
+                        _, notes = announced(b, cid)
                     messages.append(message(result, notes))
                     continue
         except Exception as exc:
             notes = [*notes, f"SPeCTRUM check-in error: {exc}"]
-        if retry:
+        if not retry:
+            _, announcement_notes = announced(b, cid)
+            notes.extend(announcement_notes)
+        if final_attempt or timetable.now() >= deadline:
+            entry["followed_up"] = True
             messages.append(message(f"{b.code}: Automatic check-in is still unconfirmed. "
-                                    f"Please check your attendance and mark it manually if needed before {b.end:%H:%M}.", notes))
+                                    "Please check SPeCTRUM and mark it manually if needed.", notes))
         else:
-            messages.append(message(f"{b.code}: Check-in is unconfirmed. I'll try again in 15 minutes.", notes))
+            messages.append(message(f"{b.code}: Check-in is unconfirmed. I'll try again by {fallback_at:%H:%M}.", notes))
     save_state(state)
     if messages:
         print("\n\n".join(messages))

@@ -5,10 +5,11 @@ is enabled for Telegram as well as the widget and CLI: Bhanu can ask for his tim
 to a class from his phone.
 
 Reads go through moodle.py's read-only allowlist. The one write is mark_attendance: Bhanu's own
-SPeCTRUM check-in for the class he is in, made to automatically mark his attendance when class starts.
+SPeCTRUM check-in for the class he is in. Class reminders handle scheduled check-ins.
 
 """
 import json
+import msvcrt
 import re
 import time
 from datetime import datetime, timedelta
@@ -25,7 +26,7 @@ server = MCPServer(
     "portal",
     instructions=(
         "Bhanu's university timetable, course material and attendance on SPeCTRUM (UM's Moodle). "
-        "reply to a class reminder. "
+        "Call mark_attendance only when Bhanu asks to check in. The scheduler handles automatic check-ins. "
         "For announcements or what a lecturer posted, call announcements."
     ),
 )
@@ -374,10 +375,9 @@ def _log(entry: dict) -> None:
 
 @server.tool()
 def mark_attendance(course: str = "") -> str:
-    """Check Bhanu in on SPeCTRUM for the class he is in right now. Call it automatically when his class starts, if it fails inform him and try again. 
-    Empty uses the class running now in his timetable, preferring one with SPeCTRUM attendance.
-   """
-    from moodle import MoodleError
+    """Check Bhanu in now when he asks. Pass the course code if he names a class.
+    An empty course uses the class currently running in his timetable.
+    """
     try:
         running = timetable.in_progress()
     except RuntimeError as exc:
@@ -404,7 +404,37 @@ def mark_attendance(course: str = "") -> str:
         nxt = f" Next: {upcoming[0].line()}." if upcoming else ""
         return ("Not checked in: none of your classes is running now"
                 + (f" for {course}" if course.strip() else "") + ", and check-in only works during the class." + nxt)
-    block = running[0]
+    return check_in(running[0])
+
+
+def check_in(block: timetable.ClassBlock, deadline: datetime | None = None) -> str:
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.with_suffix(".lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        except OSError:
+            return "Another attendance check-in is still in progress."
+        return _check_in(block, deadline)
+
+
+def checked_in(block: timetable.ClassBlock) -> bool:
+    if not LOG.exists():
+        return False
+    start = block.start.isoformat()
+    with LOG.open(encoding="utf-8") as log:
+        for line in log:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("course") == block.code and entry.get("start") == start and entry.get("confirmed"):
+                return True
+    return False
+
+
+def _check_in(block: timetable.ClassBlock, deadline: datetime | None) -> str:
+    from moodle import MoodleError
     if block.activity == "LAB":
         return f"{block.code} is a lab ({block.location}); lab attendance is taken in person, not on SPeCTRUM."
     match = match_course(block.code)
@@ -413,15 +443,29 @@ def mark_attendance(course: str = "") -> str:
     code, info = match
     cid = course_id(info)
     try:
+        if checked_in(block):
+            return f"Already checked in on SPeCTRUM for {code}."
         acts = _activities(code, cid, fresh=True)
+        session = session_for(block, acts) or remembered_session(code, block)
+        if session and session["status"]:
+            return f"SPeCTRUM already shows {session['status']} for {code}."
         if not acts:
             return f"{code} has no attendance activity on SPeCTRUM."
+        if deadline is not None:
+            if not session or not session["open"]:
+                return f"{code}: SPeCTRUM has no open check-in for this class."
+            acts = [act for act in acts if any(s is session for s in act["sessions"])]
+        if not acts:
+            return f"{code}: SPeCTRUM has no attendance activity for this class."
         snapshots, tried = [], []
         for act in acts:
             before = dict(act["rows"])
             view = moodle().attendance_view(cid, act["cmid"], fresh=True)
             snapshots.append(_snapshot(code, "view", view))
-            for sessid in _session_ids(view):
+            session_ids = _session_ids(view)
+            if deadline is not None and len(session_ids) > 1:
+                return f"{code}: SPeCTRUM lists multiple possible check-ins for this class."
+            for sessid in session_ids:
                 # The app's "Submit attendance" button opens this form; submitting the chosen status
                 # goes back through the view (mod_attendance classes/output/mobile.php).
                 form = moodle().attendance_form(cid, act["cmid"], sessid)
@@ -431,18 +475,21 @@ def mark_attendance(course: str = "") -> str:
                 if 'name="studentpass"' in form["html"]:
                     notes.append(_MESSAGES["incorrectpasswordshort"])
                 present = [sid for sid, label in options if PRESENT.search(label)]
-                result = form
-                if present and 'name="studentpass"' not in form["html"]:
+                submitted = bool(present and 'name="studentpass"' not in form["html"])
+                if submitted:
+                    if deadline is not None and timetable.now() >= deadline:
+                        return f"{code}: The automatic check-in window has ended."
                     result = moodle().attendance_view(cid, act["cmid"], sessid=sessid, status=present[0])
                     snapshots.append(_snapshot(code, f"result-{sessid}", result))
                 after = next((dict(a["rows"]) for a in moodle().attendance(cid, fresh=True)
                               if a["cmid"] == act["cmid"]), {})
                 changed = after.get("Points over taken sessions") != before.get("Points over taken sessions") \
                     or after.get("Taken sessions") != before.get("Taken sessions")
-                _log({"course": code, "cmid": act["cmid"], "sessid": sessid, "options": options,
-                      "status": present[0] if present else None, "changed": changed,
-                      "before": before, "after": after})
-                if changed:
+                confirmed = submitted and bool(after) and changed
+                _log({"course": code, "start": block.start.isoformat(), "confirmed": confirmed,
+                      "cmid": act["cmid"], "sessid": sessid, "options": options,
+                      "status": present[0] if present else None, "changed": changed, "before": before, "after": after})
+                if confirmed:
                     return (f"Checked in on SPeCTRUM for {code} {info['name']} ({block.start:%H:%M}–{block.end:%H:%M}): "
                             f"now {_summary(after)}.")
                 tried.append(f"session {sessid} (status options: {', '.join(l for _, l in options) or 'none'}"

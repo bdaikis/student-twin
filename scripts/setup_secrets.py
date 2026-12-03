@@ -2,6 +2,7 @@
 
 Run it yourself in a terminal (the prompts hide what you type):
     python scripts/setup_secrets.py
+    python scripts/setup_secrets.py --anthropic    (only a new Anthropic key, e.g. after one expired)
 
 Asks for the Anthropic API key and the Telegram bot token, checks each against its service, and
 writes them to %LOCALAPPDATA%\\hermes\\.env together with your Telegram user ID, so the bot answers
@@ -57,7 +58,19 @@ def write_env(values: dict) -> None:
     tmp.replace(ENV_PATH)
 
 
+def new_anthropic_key() -> None:
+    """Replace only ANTHROPIC_API_KEY (Bhanu, 28 Nov 2026: the old key expired)."""
+    key = getpass.getpass("New Anthropic API key (hidden): ").strip()
+    if not key.startswith("sk-ant-"):
+        sys.exit("Anthropic keys start with 'sk-ant-'. Nothing was written.")
+    model_name = check_anthropic(key)
+    write_env({"ANTHROPIC_API_KEY": key})
+    print(f"Anthropic key works ({model_name}). Saved to {ENV_PATH}. Now run: hermes gateway restart")
+
+
 def main() -> None:
+    if sys.argv[1:] == ["--anthropic"]:
+        return new_anthropic_key()
     user_id = input("Your numeric Telegram user ID (from @userinfobot): ").strip()
     if not re.fullmatch(r"\d{5,15}", user_id):
         sys.exit("That doesn't look like a Telegram user ID (digits only).")

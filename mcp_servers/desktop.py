@@ -1633,5 +1633,42 @@ def send_screenshot(window: str) -> str:
     return f"Screenshot of {win['title']!r} saved. Put this line, alone, in your reply:\nMEDIA:{out}"
 
 
+_SEND_LIMIT = 20_000
+
+
+@server.tool()
+def send_to_telegram(text: str) -> str:
+    """Send Bhanu a message in his own Telegram chat with the twin, when he asks from the widget for
+    something "on Telegram" or "to my phone" (notes, questions, research to read later). It goes to
+    his chat only, never to anyone else, and only when he asks. Put the whole content in `text`;
+    plain text, long text is split. On Telegram itself just reply instead. In the widget, say in one
+    line that it was sent rather than repeating it."""
+    text = (text or "").strip()
+    if not text:
+        return "Nothing to send: `text` is empty."
+    if len(text) > _SEND_LIMIT:
+        return f"{len(text)} characters; the limit is {_SEND_LIMIT}. Shorten it or send it in parts."
+    # Hermes's own sender (Bhanu, 26 Nov 2026: the twin said it couldn't send his research to
+    # Telegram). Hermes deliberately gives the model no send_message tool; `hermes send -t telegram`
+    # reuses the bot's credentials and delivers to the home channel, which is Bhanu's chat.
+    home = Path(os.environ.get("HERMES_HOME") or Path(os.environ["LOCALAPPDATA"]) / "hermes")
+    exe = home / "bin" / "hermes.exe"
+    body = _DATA / "telegram-out.txt"  # a file, so the text stays UTF-8 whatever the console's code page
+    body.parent.mkdir(parents=True, exist_ok=True)
+    body.write_text(text, encoding="utf-8")
+    try:
+        out = subprocess.run([str(exe if exe.exists() else "hermes"), "send", "-t", "telegram", "-q", "-f", str(body)],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                             env={**os.environ, "PYTHONUTF8": "1"}, creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"Not sent: {exc}."
+    finally:
+        body.unlink(missing_ok=True)
+    if out.returncode != 0:
+        why = (out.stderr or out.stdout).strip().splitlines()
+        return f"Not sent: {why[-1] if why else f'hermes send exited with {out.returncode}'}."
+    return "Sent to Bhanu's Telegram chat."
+
+
 if __name__ == "__main__":
     server.run("stdio")

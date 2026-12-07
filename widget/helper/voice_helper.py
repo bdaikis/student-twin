@@ -11,6 +11,8 @@ Protocol: JSON lines. Commands on stdin, events on stdout.
             {"event": "snip", "phase": "arm"|"cancel"|"release"}   (the Ctrl gesture, below)
             {"event": "snip_ready", "source": "snipping"}   (a Win+Shift+S image reached the clipboard)
             {"event": "grabbed", "id", "ok": true, "width", "height"} | {"event": "grabbed", "id", "ok": false, "error"}
+            {"event": "picture", "id", "ok": true, "data", "width", "height"} | {"event": "picture", "id", "ok": false, "error"}
+                (data: a base64 JPEG, at most PICTURE_MAX pixels a side)
             {"event": "foreground", "id", "title", "process", "messaging", "desktop", "selection"}
             {"event": "selection", "id", "chars"}   (the highlighted text has been read, or not)
             {"event": "pointer_clear", "reason": "input"|"focus"|"moved"|"closed"}
@@ -24,6 +26,8 @@ Protocol: JSON lines. Commands on stdin, events on stdout.
             {"cmd": "capture", "cancel"?: true}
             {"cmd": "grab", "id": "...", "points": [[x, y], ...]} or "rect": [left, top, right, bottom]
                 (physical pixels; points: a freeform trace, closed back to its start)
+            {"cmd": "picture", "id": "...", "what": "clipboard"|"window"}   (the image on the clipboard, or
+                the window in front, for a widget whose twin runs on another computer)
             {"cmd": "quit"}
 
 restore_focus gives the keyboard back to the app that was in front before the widget took focus
@@ -621,6 +625,62 @@ def grab(cmd):
         emit(event="grabbed", id=cmd.get("id"), ok=True, width=image.width, height=image.height)
     except Exception as exc:
         emit(event="grabbed", id=cmd.get("id"), ok=False, error=f"{type(exc).__name__}: {exc}")
+
+
+# --- Pictures for a twin on another computer (2026-12-06) ---------------------------------------
+# On the laptop the twin runs on the desktop, whose latest_screenshot and screen_look see the
+# desktop: from the laptop a snip went unanswered and "what am I looking at?" described the desktop.
+# The widget sends this machine's picture with the request instead.
+PICTURE_MAX = 1600  # pixels on the longer side; a full window as JPEG stays a few hundred KB
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+_dwmapi = ctypes.WinDLL("dwmapi")
+_dwmapi.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+
+
+def _frame(hwnd):
+    """The window's visible frame in physical pixels. GetWindowRect would be scaled for this
+    DPI-unaware process on a scaled display; DWM's frame bounds never are."""
+    r = wt.RECT()
+    if _dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(r), ctypes.sizeof(r)):
+        return None
+    return (r.left, r.top, r.right, r.bottom)
+
+
+def picture(cmd):
+    """The image on the clipboard (a snip, ours or Win+Shift+S) or the window in front, as a base64
+    JPEG. Never a messaging window, as with the screen tools; nothing is written to disk."""
+    try:
+        import base64
+        import io
+        from PIL import Image, ImageGrab
+        if cmd.get("what") == "window":
+            hwnd = _last_other
+            info = foreground_info(hwnd)
+            if not info:
+                raise ValueError("no window is in front")
+            if info["messaging"]:
+                raise ValueError("the window in front is a messaging or email app")
+            if info["desktop"]:
+                image = ImageGrab.grab()
+            else:
+                if user32.IsIconic(hwnd):
+                    raise ValueError("the window in front is minimised")
+                box = _frame(hwnd)
+                if not box or box[2] - box[0] < 4 or box[3] - box[1] < 4:
+                    raise ValueError("the window in front isn't on screen")
+                image = ImageGrab.grab(bbox=box, all_screens=True)
+        else:
+            image = ImageGrab.grabclipboard()
+            if not isinstance(image, Image.Image):
+                raise ValueError("there is no image on the clipboard")
+        image = image.convert("RGB")
+        image.thumbnail((PICTURE_MAX, PICTURE_MAX))
+        buf = io.BytesIO()
+        image.save(buf, format="JPEG", quality=82)
+        emit(event="picture", id=cmd.get("id"), ok=True, width=image.width, height=image.height,
+             data=base64.b64encode(buf.getvalue()).decode("ascii"))
+    except Exception as exc:
+        emit(event="picture", id=cmd.get("id"), ok=False, error=f"{type(exc).__name__}: {exc}")
 
 
 def _message_loop():
@@ -1331,6 +1391,8 @@ def run_commands():
             _hook_jobs.put(None)
         elif cmd.get("cmd") == "grab":
             threading.Thread(target=grab, args=(cmd,), daemon=True).start()
+        elif cmd.get("cmd") == "picture":
+            threading.Thread(target=picture, args=(cmd,), daemon=True).start()
         elif cmd.get("cmd") == "capture":
             if cmd.get("cancel"):
                 ptt.cancel_capture()

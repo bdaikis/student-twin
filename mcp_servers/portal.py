@@ -479,8 +479,21 @@ def _check_in(block: timetable.ClassBlock, deadline: datetime | None) -> str:
                 if submitted:
                     if deadline is not None and timetable.now() >= deadline:
                         return f"{code}: The automatic check-in window has ended."
-                    result = moodle().attendance_view(cid, act["cmid"], sessid=sessid, status=present[0])
-                    snapshots.append(_snapshot(code, f"result-{sessid}", result))
+                    try:
+                        result = moodle().attendance_view(cid, act["cmid"], sessid=sessid, status=present[0])
+                        snapshots.append(_snapshot(code, f"result-{sessid}", result))
+                    except MoodleError as exc:
+                        # A submit can fail after SPeCTRUM recorded it (GIG1003, 7 Dec 2026: no answer
+                        # for 20 s). Look before sending it again, so it is never sent twice.
+                        _log({"course": code, "start": block.start.isoformat(), "confirmed": False,
+                              "sessid": sessid, "error": str(exc)})
+                        time.sleep(3)
+                        again = session_for(block, _activities(code, cid, fresh=True))
+                        if not (again and again["status"]):
+                            if deadline is not None and timetable.now() >= deadline:
+                                return f"{code}: The automatic check-in window has ended (the first submit failed: {exc})."
+                            result = moodle().attendance_view(cid, act["cmid"], sessid=sessid, status=present[0])
+                            snapshots.append(_snapshot(code, f"result-{sessid}-retry", result))
                 after = next((dict(a["rows"]) for a in moodle().attendance(cid, fresh=True)
                               if a["cmid"] == act["cmid"]), {})
                 changed = after.get("Points over taken sessions") != before.get("Points over taken sessions") \

@@ -18,6 +18,16 @@ from common import (DATA, PRESENT, announcement_posts, class_announcements, cour
 STATE = DATA / "reminders_state.json"
 CHECK_IN_WINDOW = timedelta(minutes=15)
 ONE_MINUTE = timedelta(minutes=1)
+# The job starts near the end of each minute and reading SPeCTRUM takes seconds more: a last try
+# one minute before the deadline reached the submit after it (GIG1003, 7 Dec 2026, 17:15:01).
+LAST_TRY_BEFORE = timedelta(minutes=3)
+
+
+def reason(result: str) -> str:
+    """check_in()'s answer, for Bhanu: without the hints meant for the model."""
+    for cut in (" Call attendance_today", " (Saved", " Check in yourself"):
+        result = result.split(cut, 1)[0]
+    return result.strip()[:300]
 
 
 def load_state() -> dict:
@@ -74,7 +84,7 @@ def main() -> None:
         deadline = min(b.start + CHECK_IN_WINDOW, b.end)
         if now < b.start or now >= deadline or entry.get("followed_up"):
             continue
-        fallback_at = max(b.start, deadline - ONE_MINUTE)
+        fallback_at = max(b.start, deadline - LAST_TRY_BEFORE)
         retry = entry.get("reminded", False)
         if retry:
             if now < fallback_at:
@@ -130,6 +140,10 @@ def main() -> None:
                         _, notes = announced(b, cid)
                     messages.append(message(result, notes))
                     continue
+                # Until 7 Dec 2026 the reason was dropped and he only saw "unconfirmed".
+                notes = [*notes, f"SPeCTRUM: {reason(result)}"]
+            elif acts:
+                notes = [*notes, "SPeCTRUM shows no open check-in for this class yet."]
         except Exception as exc:
             notes = [*notes, f"SPeCTRUM check-in error: {exc}"]
         if not retry:

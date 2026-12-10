@@ -534,6 +534,8 @@ const micList = document.getElementById('mics');
 const autostart = document.getElementById('autostart');
 const snipSwitch = document.getElementById('snip');
 const selectionSwitch = document.getElementById('selection');
+const keepSwitch = document.getElementById('keep-snips');
+const keepHint = document.getElementById('keep-snips-hint');
 let prefs = null; // the settings as the main process last returned them
 let micDevice = null; // the chosen microphone's current device id, or null for Windows' default
 
@@ -548,6 +550,8 @@ function showPrefs() {
   autostart.setAttribute('aria-checked', String(Boolean(prefs.start_with_windows)));
   snipSwitch.setAttribute('aria-checked', String(prefs.snip !== false));
   selectionSwitch.setAttribute('aria-checked', String(prefs.selection !== false));
+  keepSwitch.setAttribute('aria-checked', String(Boolean(prefs.keep_snips)));
+  keepHint.textContent = prefs.snips_folder ? `Saved in ${prefs.snips_folder}; the twin can't open it` : 'No OneDrive folder found';
 }
 
 async function listMics() {
@@ -627,6 +631,11 @@ autostart.addEventListener('click', async () => {
 
 snipSwitch.addEventListener('click', async () => {
   prefs = await window.twin.setSettings({ snip: prefs.snip === false });
+  showPrefs();
+});
+
+keepSwitch.addEventListener('click', async () => {
+  prefs = await window.twin.setSettings({ keep_snips: !prefs.keep_snips });
   showPrefs();
 });
 

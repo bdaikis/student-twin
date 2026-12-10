@@ -563,7 +563,7 @@ function loadSettings() {
   let s = {};
   try { s = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch {}
   const loaded = { talk: cleanTalk(s.talk) || DEFAULT_TALK, hold_ms: cleanHold(s.hold_ms) || HOLD_MS.default, microphone: cleanMic(s.microphone),
-    snip: s.snip !== false, selection: s.selection !== false };
+    snip: s.snip !== false, selection: s.selection !== false, keep_snips: s.keep_snips === true };
   const hermes = cleanHermesUrl(s.hermes_url);
   if (hermes) loaded.hermes_url = hermes;
   return loaded;
@@ -593,7 +593,7 @@ function setStartWithWindows(on) {
   } catch {}
 }
 
-function settingsForPage() { return { ...settings, start_with_windows: fs.existsSync(STARTUP_VBS) }; }
+function settingsForPage() { return { ...settings, start_with_windows: fs.existsSync(STARTUP_VBS), snips_folder: snipsFolder() }; }
 
 function updateSettings(patch) {
   if ('talk' in patch) settings.talk = cleanTalk(patch.talk) || settings.talk;
@@ -602,6 +602,7 @@ function updateSettings(patch) {
   if ('start_with_windows' in patch) setStartWithWindows(Boolean(patch.start_with_windows));
   if ('snip' in patch) { settings.snip = Boolean(patch.snip); if (!settings.snip) snipEnd(false); }
   if ('selection' in patch) settings.selection = Boolean(patch.selection);
+  if ('keep_snips' in patch) settings.keep_snips = Boolean(patch.keep_snips);
   saveSettings();
   configureHelper();
   return settingsForPage();
@@ -612,7 +613,7 @@ function voiceReady() { return { ok: true, message: `Voice ready: hold ${setting
 // Sent after every change, and after a capture ends either way: the helper drops its mouse hook
 // when no side button needs it.
 function configureHelper() {
-  if (helper) helper.stdin.write(`${JSON.stringify({ cmd: 'configure', talk: settings.talk, hold_ms: settings.hold_ms, snip: settings.snip, selection: settings.selection })}\n`);
+  if (helper) helper.stdin.write(`${JSON.stringify({ cmd: 'configure', talk: settings.talk, hold_ms: settings.hold_ms, snip: settings.snip, selection: settings.selection, keep: keepFolder() })}\n`);
   if (lastVoiceStatus?.ok) toRenderer('voice:status', voiceReady());
 }
 
@@ -652,7 +653,7 @@ function startHelper() {
   helper = spawn(python, [path.join(__dirname, 'helper', 'voice_helper.py')], {
     env: { ...process.env, HERMES_HOME, PYTHONPATH: path.join(HERMES_HOME, 'hermes-agent'), PYTHONIOENCODING: 'utf-8',
       STUDENT_TWIN_WIDGET_PID: String(process.pid),
-      STUDENT_TWIN_VOICE: JSON.stringify({ talk: settings.talk, hold_ms: settings.hold_ms, snip: settings.snip, selection: settings.selection }) },
+      STUDENT_TWIN_VOICE: JSON.stringify({ talk: settings.talk, hold_ms: settings.hold_ms, snip: settings.snip, selection: settings.selection, keep: keepFolder() }) },
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -887,6 +888,25 @@ function snipEnd(take) {
     const points = g.points.map((q) => { const s = screen.dipToScreenPoint(q); return [s.x, s.y]; });
     helper.stdin.write(`${JSON.stringify({ cmd: 'grab', id: newSnipId(), points })}\n`);
   }, SNIP_OUTLINE_GONE_MS);
+}
+
+// Keeping snips (2026-12-11): with "Keep my snips" on, the helper saves every snip that goes to the
+// twin into this folder (voice_helper.py, SnipKeeper). The default must match desktop.py's
+// SNIPS_FOLDER, which refuses the folder to all the twin's file tools; `snips_folder` in the twin's
+// config.json changes both. Outside the repo, and never mentioned to the twin.
+const SNIPS_FOLDER = '%OneDrive%\\Student Twin Snips';
+function snipsFolder() {
+  let configured = null;
+  try { configured = JSON.parse(fs.readFileSync(path.join(TWIN_DATA, 'config.json'), 'utf8')).snips_folder; } catch {}
+  const text = String(configured || SNIPS_FOLDER).replace(/%([^%]+)%/g, (m, name) =>
+    process.env[name] || (/^OneDrive$/i.test(name) && process.env.OneDriveConsumer) || m);
+  return /%[^%]+%/.test(text) || !path.isAbsolute(text) ? null : path.resolve(text);
+}
+function keepFolder() {
+  if (!settings?.keep_snips) return null;
+  const folder = snipsFolder();
+  if (!folder) widgetLog('Keep my snips is on, but the snips folder could not be resolved (is OneDrive set up?)');
+  return folder;
 }
 
 function newSnipId() { return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`; }

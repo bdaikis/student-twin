@@ -22,7 +22,8 @@ Protocol: JSON lines. Commands on stdin, events on stdout.
             {"cmd": "selection", "id": "..."}   (read the highlighted text now: the typing card opens)
             {"cmd": "release_keys", "replay": true|false}   (the widget has the keyboard, or won't)
             {"cmd": "pointer", "hwnd": 123 | null}   (a pointer is shown on that window, or gone)
-            {"cmd": "configure", "talk": {...}, "hold_ms": 300, "snip": true, "selection": true}
+            {"cmd": "configure", "talk": {...}, "hold_ms": 300, "snip": true, "selection": true,
+             "keep": "C:/.../Student Twin Snips" | null}   (where snips are kept; see SnipKeeper)
             {"cmd": "capture", "cancel"?: true}
             {"cmd": "grab", "id": "...", "points": [[x, y], ...]} or "rect": [left, top, right, bottom]
                 (physical pixels; points: a freeform trace, closed back to its start)
@@ -53,7 +54,8 @@ pointer and draws the trace, and asks for the pixels with "grab", which keeps wh
 shape and turns the rest white. Nothing is swallowed: Ctrl and everything pressed with it
 reach the app as usual. It never arms while a full-screen app is in front or the pointer is
 hidden (games hold Ctrl to crouch or sprint while turning). Win+Shift+S is watched too: the next
-clipboard change within 90 s that holds an image is reported as "snip_ready".
+clipboard change within 90 s that holds an image is reported as "snip_ready". With "keep" set, both
+kinds are also saved to that folder (SnipKeeper).
 
 The window in front (2026-11-11): "foreground" reports the last window Bhanu used that isn't the
 widget, so a question about "this" can go straight to that window. A messaging window's title is
@@ -512,7 +514,9 @@ class SnipGesture:
                     continue  # pressed again meanwhile: wait for that snip instead
                 self.watch.clear()
             if any(user32.IsClipboardFormatAvailable(f) for f in CLIPBOARD_IMAGE_FORMATS):
+                image = clipboard_image() if keeper.folder else None  # read before the widget asks
                 emit(event="snip_ready", source="snipping")
+                keeper.keep(image)
 
 
 snip = SnipGesture()
@@ -604,7 +608,7 @@ def cut_out(image, points, left, top):
 
 def grab(cmd):
     """A freeform shape ("points") or a rectangle ("rect") of the screen, in physical pixels, put
-    on the clipboard for the twin's latest_screenshot tool; nothing is written to disk."""
+    on the clipboard for the twin's latest_screenshot tool; written to disk only by SnipKeeper."""
     try:
         from PIL import ImageGrab
         points = None
@@ -623,8 +627,55 @@ def grab(cmd):
             image = cut_out(image, points, left, top)
         put_image_on_clipboard(image)
         emit(event="grabbed", id=cmd.get("id"), ok=True, width=image.width, height=image.height)
+        keeper.keep(image)
     except Exception as exc:
         emit(event="grabbed", id=cmd.get("id"), ok=False, error=f"{type(exc).__name__}: {exc}")
+
+
+# --- Keeping snips (2026-12-11) -----------------------------------------------------------------
+# Hermes keeps only "[screenshot]" in the conversation, so a snip was gone once answered. With
+# "Keep my snips" on, the widget names a folder (OneDrive\Student Twin Snips by default) and every
+# snip that goes to the twin is saved there at full size, as PNG, in a folder per month. The twin is
+# never told: desktop.py refuses that folder to every file tool, so it can't open or list them.
+class SnipKeeper:
+    def __init__(self):
+        self.folder = None  # set by the widget; None while "Keep my snips" is off
+
+    def keep(self, image):
+        folder = self.folder
+        if image is None or not folder or not snip.enabled:
+            return
+        threading.Thread(target=self._save, args=(image, folder), daemon=True).start()
+
+    def _save(self, image, folder, now=None):
+        """The saved path, or None. Never raises: a failed save must not touch the snip's answer."""
+        try:
+            import socket
+            now = now or time.localtime()
+            month = Path(folder) / time.strftime("%Y-%m", now)
+            month.mkdir(parents=True, exist_ok=True)
+            stem = f"{time.strftime('%Y-%m-%d_%H-%M-%S', now)}_{socket.gethostname().lower()}"
+            path, n = month / f"{stem}.png", 2
+            while path.exists():
+                path, n = month / f"{stem}-{n}.png", n + 1
+            image.save(path, "PNG")
+            return path
+        except Exception as exc:
+            emit(event="log", message=f"snip not kept: {type(exc).__name__}: {exc}")
+            return None
+
+
+keeper = SnipKeeper()
+
+
+def clipboard_image():
+    """The image on the clipboard, or None."""
+    try:
+        from PIL import Image, ImageGrab
+        image = ImageGrab.grabclipboard()
+        return image if isinstance(image, Image.Image) else None
+    except Exception:
+        return None
 
 
 # --- Pictures for a twin on another computer (2026-12-06) ---------------------------------------
@@ -1388,6 +1439,8 @@ def run_commands():
                 snip.enabled = cmd["snip"] is not False
             if "selection" in cmd:
                 selection.enabled = cmd["selection"] is not False
+            if "keep" in cmd:
+                keeper.folder = cmd["keep"] or None
             _hook_jobs.put(None)
         elif cmd.get("cmd") == "grab":
             threading.Thread(target=grab, args=(cmd,), daemon=True).start()
@@ -1441,6 +1494,7 @@ def main():
     ptt.configure(start.get("talk"), start.get("hold_ms"))
     snip.enabled = start.get("snip", True) is not False
     selection.enabled = start.get("selection", True) is not False
+    keeper.folder = start.get("keep") or None
     threading.Thread(target=run_resends, daemon=True).start()
     threading.Thread(target=selection.run, daemon=True).start()
     if HOOKS:

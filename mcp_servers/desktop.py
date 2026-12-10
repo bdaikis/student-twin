@@ -700,12 +700,30 @@ def _known_folder(guid: str) -> Path | None:
 
 def _protected() -> list[Path]:
     """Folders the file tools never touch: app data, the twin's own code and data, and any folders
-    listed under `protected_folders` in the twin's config."""
+    listed under `protected_folders` in the twin's config, and the folder the widget keeps snips in."""
     home = Path.home()
     fixed = [home / "AppData", Path(__file__).resolve().parents[1], CONFIG_PATH.parent]
     # expand_path raises on a path it can't expand, so file tools fail closed instead of leaving a
     # protected folder unprotected.
-    return [p.resolve() for p in fixed] + [_expand_path(p).resolve() for p in _config().get("protected_folders", [])]
+    listed = [_expand_path(p).resolve() for p in _config().get("protected_folders", [])]
+    snips = _snips_folder()
+    return [p.resolve() for p in fixed] + listed + ([snips] if snips else [])
+
+
+# The widget's "Keep my snips" saves Bhanu's snips here (voice_helper.py, SnipKeeper; 2026-12-11). He
+# asked that the twin not be able to keep them, so the folder is always protected, whether or not the
+# setting is on. Must match the widget's SNIPS_FOLDER (main.js); `snips_folder` in the config changes both.
+SNIPS_FOLDER = "%OneDrive%\\Student Twin Snips"
+
+
+def _snips_folder() -> Path | None:
+    configured = _config().get("snips_folder")
+    try:
+        return _expand_path(configured or SNIPS_FOLDER).resolve()
+    except ValueError:
+        if configured:
+            raise  # a folder he named that can't be found: fail closed, as for protected_folders
+        return None  # no OneDrive on this machine, so the widget keeps nothing either
 
 
 _SEARCH_ROOTS = ("downloads", "desktop", "documents", "pictures", "videos", "music")
